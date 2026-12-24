@@ -45,16 +45,26 @@ func main() {
 	//Initialize layers (Dependency Injection)
 	userRepo := repository.NewUserRepository(pool)
 	authSvc := service.NewAuthService(userRepo, cfg)
-	authHandler := handler.NewAuthHandler(authSvc)
+	authHandler := handler.NewAuthHandler(authSvc, func(ctx context.Context) error {
+		// Verify the login schema without reading account data.
+		_, err := pool.Exec(ctx, `SELECT id, username, password_hash, role, team_id, status,
+ failed_login_attempts, failed_login_window_start, locked_until
+ FROM auth_service.users LIMIT 0`)
+		return err
+	})
 
 	router := chi.NewRouter()
-	authHandler.RegisterRoutes(router, os.Getenv("ALLOW_REGISTRATION") == "true")
+	authHandler.RegisterRoutes(router)
 
 	serverAddress := fmt.Sprintf(":%s", cfg.HTTPPort)
 	httpServer := &http.Server{
 		Addr:              serverAddress,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    32 << 10,
 	}
 
 	serverErrors := make(chan error, 1)
