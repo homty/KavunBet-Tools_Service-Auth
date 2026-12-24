@@ -36,7 +36,7 @@ type JWTClaims struct {
 }
 
 type AuthService interface {
-	Register(context context.Context, actorID int64, request domain.RegisterRequest) (*domain.UserResponse, error)
+	Register(context context.Context, request domain.RegisterRequest) (*domain.AuthResponse, error)
 	Login(context context.Context, request domain.LoginRequest) (*domain.AuthResponse, error)
 	ValidateToken(tokenString string) (*JWTClaims, error)
 }
@@ -53,13 +53,7 @@ func NewAuthService(userRepo repository.UserRepository, config *config.Config) A
 	}
 }
 
-func (self *authService) Register(ctx context.Context, actorID int64, request domain.RegisterRequest) (*domain.UserResponse, error) {
-	if request.Role == "" {
-		request.Role = "developer"
-	}
-	if request.Role != "developer" && request.Role != "owner" {
-		return nil, repository.ErrForbidden
-	}
+func (self *authService) Register(ctx context.Context, request domain.RegisterRequest) (*domain.AuthResponse, error) {
 	request.Username = normalizeUsername(request.Username)
 	if request.Username == "" {
 		return nil, ErrUsernameRequired
@@ -82,52 +76,38 @@ func (self *authService) Register(ctx context.Context, actorID int64, request do
 	}
 
 	// Save user into DB
-	user, err := self.userRepo.CreateUser(ctx, actorID, request.Username, string(hashedPassword), request.Role, request.TeamID)
+	user, err := self.userRepo.CreateUser(ctx, request.Username, string(hashedPassword))
 	if err != nil {
 		return nil, err
 	}
 
-	return &domain.UserResponse{ID: user.ID, Username: user.Username, Role: user.Role, TeamID: user.TeamID, CreatedAt: user.CreatedAt.UTC()}, nil
+	return self.issueToken(user)
 }
 
-// Keep the password comparison cost for unknown and inactive accounts.
-var dummyHash = func() []byte {
-	hash, err := bcrypt.GenerateFromPassword([]byte("unused login comparison"), bcrypt.DefaultCost)
-	if err != nil {
-		panic(err)
-	}
-	return hash
-}()
-
-func (self *authService) Login(ctx context.Context, request domain.LoginRequest) (*domain.AuthResponse, error) {
+func (self *authService) Login(context context.Context, request domain.LoginRequest) (*domain.AuthResponse, error) {
 	request.Username = normalizeUsername(request.Username)
 	if request.Username == "" || request.Password == "" {
 		return nil, ErrInvalidCredentials
 	}
 
-	user, err := self.userRepo.GetUserByUsername(ctx, request.Username)
-	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
-		return nil, fmt.Errorf("fetch login user: %w", err)
-	}
-	if err != nil || user.Status != domain.AccountStatusActive {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(request.Password))
-		return nil, ErrInvalidCredentials
-	}
-	matched := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(request.Password)) == nil && len(request.Password) <= 72
-	policy := self.config.LoginPolicy
-	if policy == (domain.LoginPolicy{}) {
-		policy = domain.DefaultLoginPolicy()
-	}
-	allowed, err := self.userRepo.RecordLogin(ctx, user, matched, policy)
+	user, err := self.userRepo.GetUserByUsername(context, request.Username)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return nil, ErrInvalidCredentials
+		}
+		return nil, fmt.Errorf("Failed to fetch user: %w", err)
 	}
-	if !matched || !allowed {
+	if user.Status != domain.AccountStatusActive {
 		return nil, ErrInvalidCredentials
 	}
+
+	err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(request.Password))
+	if err != nil {
+		return nil, ErrInvalidCredentials
+	}
+
 	return self.issueToken(user)
 }
-
 func (self *authService) issueToken(user *domain.User) (*domain.AuthResponse, error) {
 	token, expiresIn, err := self.generateJWT(user.ID, user.Role)
 	if err != nil {
@@ -140,7 +120,6 @@ func (self *authService) issueToken(user *domain.User) (*domain.AuthResponse, er
 		ExpiresIn:   expiresIn,
 		User: domain.UserResponse{
 			Role:      user.Role,
-			TeamID:    user.TeamID,
 			ID:        user.ID,
 			Username:  user.Username,
 			CreatedAt: user.CreatedAt.UTC(),

@@ -2,10 +2,8 @@ package domain
 
 import "time"
 
-// RegisterRequest is an authenticated account creation request.
+// RegisterRequest is what the user posts during signup.
 type RegisterRequest struct {
-	Role     string `json:"role"`
-	TeamID   *int64 `json:"team_id,omitempty"`
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
@@ -17,7 +15,6 @@ type LoginRequest struct {
 
 // UserResponse is the structure for API responses containing user information.
 type UserResponse struct {
-	TeamID    *int64    `json:"team_id,omitempty"`
 	Role      string    `json:"role"`
 	ID        int64     `json:"id"`
 	Username  string    `json:"username"`
