@@ -5,7 +5,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"kavunbet-tools/auth-service/internal/domain"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 )
 
 type Config struct {
+	LoginPolicy       domain.LoginPolicy
 	HTTPPort          string
 	DatabaseURL       string
 	JWTPrivateKeyFile string
@@ -24,15 +27,20 @@ func Load() (*Config, error) {
 	_ = godotenv.Load(".env")
 	httpPort := os.Getenv("HTTP_PORT")
 	if httpPort == "" {
-		httpPort = "8081"
+		httpPort = "3001"
 	}
 
 	databaseURL, err := requiredValue("DATABASE_URL")
 	if err != nil {
 		return nil, err
 	}
+	policy, err := loadLoginPolicy()
+	if err != nil {
+		return nil, err
+	}
 	jwtPrivateKeyFile := os.Getenv("JWT_PRIVATE_KEY_FILE")
 	return &Config{
+		LoginPolicy:       policy,
 		HTTPPort:          httpPort,
 		DatabaseURL:       databaseURL,
 		JWTPrivateKeyFile: jwtPrivateKeyFile,
@@ -84,4 +92,25 @@ func LoadEd25519PrivateKey(path string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("JWT private key must be Ed25519")
 	}
 	return privateKey, nil
+}
+
+func loadLoginPolicy() (domain.LoginPolicy, error) {
+	p := domain.DefaultLoginPolicy()
+	if raw, ok := os.LookupEnv("LOGIN_MAX_ATTEMPTS"); ok {
+		n, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || n < 1 {
+			return p, fmt.Errorf("LOGIN_MAX_ATTEMPTS must be a positive 32-bit integer")
+		}
+		p.MaxAttempts = int(n)
+	}
+	for key, target := range map[string]*time.Duration{"LOGIN_WINDOW": &p.Window, "LOGIN_LOCK_DURATION": &p.LockDuration} {
+		if raw, ok := os.LookupEnv(key); ok {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d < time.Second {
+				return p, fmt.Errorf("%s must be a duration of at least 1s", key)
+			}
+			*target = d
+		}
+	}
+	return p, nil
 }

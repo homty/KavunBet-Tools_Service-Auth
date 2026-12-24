@@ -30,7 +30,7 @@ func NewMockUserRepository() *MockUserRepository {
 	}
 }
 
-func (m *MockUserRepository) CreateUser(ctx context.Context, username, passwordHash string) (*domain.User, error) {
+func (m *MockUserRepository) CreateUser(ctx context.Context, actorID int64, username, passwordHash, role string, teamID *int64) (*domain.User, error) {
 	if _, exists := m.users[username]; exists {
 		return nil, repository.ErrDuplicateUsername
 	}
@@ -77,7 +77,7 @@ func TestRegister_ShortPassword(t *testing.T) {
 		Password: "123", // Too short
 	}
 
-	_, err := authSvc.Register(ctx, req)
+	_, err := authSvc.Register(ctx, 1, req)
 	if !errors.Is(err, service.ErrPasswordTooShort) {
 		t.Errorf("Expected ErrPasswordTooShort, got %v", err)
 	}
@@ -86,15 +86,15 @@ func TestRegister_ShortPassword(t *testing.T) {
 func TestRegister_NormalizesUsername(t *testing.T) {
 	authSvc := setupTestAuthService()
 
-	resp, err := authSvc.Register(context.Background(), domain.RegisterRequest{
+	resp, err := authSvc.Register(context.Background(), 1, domain.RegisterRequest{
 		Username: "  Alice  ",
 		Password: "securepassword123",
 	})
 	if err != nil {
 		t.Fatalf("Expected successful registration, got error: %v", err)
 	}
-	if resp.User.Username != "alice" {
-		t.Fatalf("Expected normalized username %q, got %q", "alice", resp.User.Username)
+	if resp.Username != "alice" {
+		t.Fatalf("Expected normalized username %q, got %q", "alice", resp.Username)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestRegister_UsernameLength(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			authSvc := setupTestAuthService()
-			_, err := authSvc.Register(context.Background(), domain.RegisterRequest{
+			_, err := authSvc.Register(context.Background(), 1, domain.RegisterRequest{
 				Username: test.username,
 				Password: "securepassword123",
 			})
@@ -126,7 +126,7 @@ func TestLogin_NormalizesUsername(t *testing.T) {
 	authSvc := setupTestAuthService()
 	ctx := context.Background()
 
-	_, err := authSvc.Register(ctx, domain.RegisterRequest{
+	_, err := authSvc.Register(ctx, 1, domain.RegisterRequest{
 		Username: "alice",
 		Password: "securepassword123",
 	})
@@ -152,7 +152,7 @@ func TestLogin_Success(t *testing.T) {
 		Username: "charlie",
 		Password: "password123",
 	}
-	_, err := authSvc.Register(ctx, regReq)
+	_, err := authSvc.Register(ctx, 1, regReq)
 	if err != nil {
 		t.Fatalf("Failed to register user for login test: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 	ctx := context.Background()
 
 	// Register user
-	_, err := authSvc.Register(ctx, domain.RegisterRequest{
+	_, err := authSvc.Register(ctx, 1, domain.RegisterRequest{
 		Username: "dave",
 		Password: "correctpassword",
 	})
@@ -199,7 +199,7 @@ func TestLogin_PendingAccountRejected(t *testing.T) {
 	authSvc, mockRepo := setupTestAuthServiceWithRepo()
 	ctx := context.Background()
 
-	_, err := authSvc.Register(ctx, domain.RegisterRequest{
+	_, err := authSvc.Register(ctx, 1, domain.RegisterRequest{
 		Username: "pending-user",
 		Password: "correctpassword",
 	})
@@ -222,7 +222,7 @@ func TestValidateToken_SuccessAndInvalid(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Register & get token
-	resp, err := authSvc.Register(ctx, domain.RegisterRequest{
+	_, err := authSvc.Register(ctx, 1, domain.RegisterRequest{
 		Username: "eve",
 		Password: "password123",
 	})
@@ -230,6 +230,10 @@ func TestValidateToken_SuccessAndInvalid(t *testing.T) {
 		t.Fatalf("Failed to register user: %v", err)
 	}
 
+	resp, err := authSvc.Login(ctx, domain.LoginRequest{Username: "eve", Password: "password123"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 2. Validate token
 	claims, err := authSvc.ValidateToken(resp.AccessToken)
 	if err != nil {
@@ -262,4 +266,8 @@ func TestValidateTokenRejectsHMAC(t *testing.T) {
 	if _, err := authSvc.ValidateToken(tokenString); err == nil {
 		t.Fatal("expected HS256 token to be rejected")
 	}
+}
+
+func (m *MockUserRepository) RecordLogin(_ context.Context, user *domain.User, matched bool, policy domain.LoginPolicy) (bool, error) {
+	return matched && user.LockedUntil == nil, nil
 }
